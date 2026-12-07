@@ -268,41 +268,43 @@ def load_eva_data(logger, args):
         # Sim = X * X^T
         sim_matrix = torch.mm(img_feats_tensor, img_feats_tensor.t())
         
-        # 3. 执行 Sinkhorn 算法 (全局去噪)
-        # 温度参数 temperature 越小，分布越尖锐（越接近 one-hot），去噪效果越强
-        # 建议设为 0.05 或 0.1
-        # temperature = 0.05
+        # 3. 执行 Sinkhorn 算法 (全局去噪) 或消融为原始余弦 Top-K
         temperature = args.sinkhorn_temp
-        logger.info(f"Running Sinkhorn process (temp={temperature})...")
-        
-        # 调用 sinkhorn_process (假设输入需要是负距离，如果你用的是相似度，直接传 sim_matrix / temp 也可以，看具体实现)
-        # 这里我们手动实现一个简单的 log-domain sinkhorn 以防万一
-        def simple_sinkhorn(log_alpha, n_iters=20):
-            for _ in range(n_iters):
-                log_alpha = log_alpha - torch.logsumexp(log_alpha, dim=1, keepdim=True)
-                log_alpha = log_alpha - torch.logsumexp(log_alpha, dim=0, keepdim=True)
-            return torch.exp(log_alpha)
-
-        # 输入：相似度 / 温度
-        #P_matrix = simple_sinkhorn(sim_matrix / temperature, n_iters=20)
-        with torch.no_grad():
-            sim = (sim_matrix / temperature).detach().cpu()   # 关键：cpu
-            P_matrix = simple_sinkhorn(sim, n_iters=20)
-        
-        # 4. 稀疏化与构图 (Top-K)
-        # 既然是 FBYG15K 这种异构且噪声大的，我们只取最最确信的 Top-1 或 Top-2
         top_k = 3
-        visual_thresh = 0.01
-        
+        no_visual_sinkhorn = getattr(args, "no_visual_sinkhorn", False)
+        no_deg_gate = getattr(args, "no_deg_gate", False)
+        no_img_valid_filter = getattr(args, "no_img_valid_filter", False)
+
+        if no_visual_sinkhorn:
+            logger.info("VSEI Ablation: Sinkhorn Confidence Norm DISABLED (using raw cosine Top-K).")
+            with torch.no_grad():
+                P_matrix = sim_matrix.detach().cpu()
+                P_matrix.fill_diagonal_(-1e9)
+            visual_thresh = 0.0
+        else:
+            logger.info(f"Running Sinkhorn process (temp={temperature})...")
+            def simple_sinkhorn(log_alpha, n_iters=20):
+                for _ in range(n_iters):
+                    log_alpha = log_alpha - torch.logsumexp(log_alpha, dim=1, keepdim=True)
+                    log_alpha = log_alpha - torch.logsumexp(log_alpha, dim=0, keepdim=True)
+                return torch.exp(log_alpha)
+
+            with torch.no_grad():
+                sim = (sim_matrix / temperature).detach().cpu()   # 关键：cpu
+                P_matrix = simple_sinkhorn(sim, n_iters=20)
+            visual_thresh = 0.01
+
+        # 4. 稀疏化与构图 (Top-K)
         vals, inds = torch.topk(P_matrix, k=top_k, dim=1)
 
-        # === [新增：自适应动态度数阈值计算] ===
-        # 计算全图节点度数排名的后 20%
-        # raw_thresh = np.percentile(node_degrees, 20)
-        # # 强制限制：最少为 2，最多为 15
-        # dynamic_thresh = max(1, min(int(raw_thresh), 15))
+        # === [自适应动态度数阈值] ===
         dynamic_thresh = 10
-        logger.info(f"Automatically adapted degree threshold (bottom 20%): <= {dynamic_thresh}")
+        if no_deg_gate:
+            logger.info("VSEI Ablation: Adaptive Degree Gate DISABLED (all nodes eligible).")
+        else:
+            logger.info(f"Automatically adapted degree threshold (bottom 20%): <= {dynamic_thresh}")
+        if no_img_valid_filter:
+            logger.info("VSEI Ablation: Image-Validity Filtering DISABLED.")
         # ======================================
         
         # 转回 CPU 处理列表
@@ -314,14 +316,12 @@ def load_eva_data(logger, args):
         added_count = 0
         
         for i in range(ENT_NUM):
-            # === [关键修改 3] 过滤没有真实图片的节点 ===
-            # 如果 i 根本没有图片（是随机噪声），绝对不要给它加视觉边！
-            if i not in valid_img_ids:
+            # 过滤没有真实图片的节点
+            if not no_img_valid_filter and i not in valid_img_ids:
                 continue
                 
-            # 策略：仍然建议只增强低度节点，或者全部增强但权重不同
-            # 这里保守起见，只增强度数小的节点
-            if node_degrees[i] > dynamic_thresh: 
+            # 只增强低度节点
+            if not no_deg_gate and node_degrees[i] > dynamic_thresh: 
                 continue
             
             for k in range(top_k):
@@ -329,12 +329,11 @@ def load_eva_data(logger, args):
                 prob = vals[i][k]
 
                 # 再次检查：邻居也要有真实图片
-                if neighbor_idx not in valid_img_ids:
+                if not no_img_valid_filter and neighbor_idx not in valid_img_ids:
                     continue
                 
-                # 双重保险：概率要够大，且不能是自己
+                # 双重保险：概率/相似度要够大，且不能是自己
                 if prob > visual_thresh and neighbor_idx != i:
-                    # Sinkhorn 矩阵是对称优化的结果，单向添加即可，或者检查对称性
                     new_triples.append((i, dummy_relation, neighbor_idx))
                     new_triples.append((neighbor_idx, dummy_relation, i))
                     added_count += 1

@@ -398,8 +398,9 @@ class Runner:
         # temperature = 0.05
         temperature = self.args.sinkhorn_temp
 
-        # 3. Sinkhorn 温度搜索 (Temperature Search)
-        if not self.args.no_sinkhorn:
+        # 3. Sinkhorn 推理期全局分数归一化 (支持 --no_sinkhorn_infer 独立消融)
+        use_sinkhorn_infer = not (self.args.no_sinkhorn or getattr(self.args, "no_sinkhorn_infer", False))
+        if use_sinkhorn_infer:
             sim = -distance # 距离越小，相似度越大，所以取负
             try:
                 # 增加推理时的迭代次数到 60 以保证精度
@@ -412,8 +413,6 @@ class Runner:
                 final_distance = distance
                 temp_str = "Error"
         else:
-            # if self.rank == 0:  
-            #     self.logger.info("Sinkhorn Optimization is DISABLED (Ablation Study). Using raw distance.")
             final_distance = distance
             temp_str = "Disabled"
 
@@ -424,7 +423,7 @@ class Runner:
             os.makedirs(save_dir, exist_ok=True)
             
             # 根据是否启用了 Sinkhorn 自动区分文件名
-            if not self.args.no_sinkhorn:
+            if use_sinkhorn_infer:
                 matrix_name = "sim_matrix_ours.npy"
             else:
                 matrix_name = "sim_matrix_base.npy"
@@ -505,15 +504,18 @@ class Runner:
         
         # ==========================================
         # [NEW DEGREE-WISE EVALUATION]
-        # 在最后一次测试（last_epoch）时输出按度数的分组评测结果
+        # 在最后一次测试（last_epoch）或 standalone only_test 时输出按度数的分组评测结果 (Hits@1, Hits@10, MRR)
         node_degrees = self.KGs.get("node_degrees", None) if hasattr(self, "KGs") else None
-        if node_degrees is not None and last_epoch:
-            degree_group_hits_l2r = {"Degree 1-2": [0,0], "Degree 3-5": [0,0], "Degree >5": [0,0]} # [总数, Hits@1数]
+        if node_degrees is not None and (last_epoch or self.args.only_test):
+            # [count, hits@1, hits@10, mrr_sum]
+            degree_group_stats = {
+                "Degree 1-2 (Tail)": [0, 0, 0, 0.0],
+                "Degree 3-5": [0, 0, 0, 0.0],
+                "Degree >5": [0, 0, 0, 0.0],
+            }
 
-            # --------------------------------------
             modal_num = weight_norm.shape[1] if weight_norm is not None else 0
-            degree_group_attn = {"Degree 1-2": [0.0]*modal_num, "Degree 3-5": [0.0]*modal_num, "Degree >5": [0.0]*modal_num}
-            # --------------------------------------
+            degree_group_attn = {k: [0.0] * modal_num for k in degree_group_stats}
             
             for idx in range(test_left.shape[0]):
                 values, indices = torch.sort(final_distance[idx, :], descending=False)
@@ -523,15 +525,18 @@ class Runner:
                 deg = node_degrees[u]
                 
                 if deg <= 2:
-                    g = "Degree 1-2"
+                    g = "Degree 1-2 (Tail)"
                 elif deg <= 5:
                     g = "Degree 3-5"
                 else:
                     g = "Degree >5"
                 
-                degree_group_hits_l2r[g][0] += 1
+                degree_group_stats[g][0] += 1
                 if rank == 0:
-                    degree_group_hits_l2r[g][1] += 1
+                    degree_group_stats[g][1] += 1
+                if rank < 10:
+                    degree_group_stats[g][2] += 1
+                degree_group_stats[g][3] += 1.0 / (rank + 1)
 
                 # 累加 Attention 权重
                 if weight_norm is not None:
@@ -540,20 +545,15 @@ class Runner:
                         degree_group_attn[g][m] += w[m]
                     
             if self.rank == 0:
-                self.logger.info("\n============== [MMTA] Degree-wise Performance & Attention ==============")
-                for g, (count, h1) in degree_group_hits_l2r.items():
+                self.logger.info("\n============== [VSIPN] Degree-wise Performance & Attention (l2r) ==============")
+                for g, (count, h1, h10, mrr_sum) in degree_group_stats.items():
                     if count > 0:
-                        # self.logger.info(f"{g} (Count: {count:4d}): {h1/count:.4f}")
-                        # 计算当前组的 Hits@1
-                        acc = h1 / count
-                        
-                        # 计算当前组的平均 Attention 权重
-                        avg_attn = []
-                        if modal_num > 0:
-                            avg_attn = [round(degree_group_attn[g][m] / count, 4) for m in range(modal_num)]
-                            
-                        self.logger.info(f"{g} (Count: {count:4d}) | Hits@1: {acc:.4f} | Avg Attn: {avg_attn}")
-                self.logger.info("=======================================================================\n")
+                        acc1 = h1 / count
+                        acc10 = h10 / count
+                        mrr_g = mrr_sum / count
+                        avg_attn = [round(degree_group_attn[g][m] / count, 4) for m in range(modal_num)] if modal_num > 0 else []
+                        self.logger.info(f"{g:18s} (Count: {count:4d}) | H@1: {acc1:.4f} | H@10: {acc10:.4f} | MRR: {mrr_g:.4f} | Avg Attn: {avg_attn}")
+                self.logger.info("===============================================================================\n")
         # ==========================================
         
         gc.collect()
@@ -660,7 +660,7 @@ if __name__ == '__main__':
     torch.cuda.set_device(cfgs.gpu)
     runner = Runner(cfgs, writer, logger, rank)
     if cfgs.only_test:
-        runner.test(last_epoch=False)
+        runner.test(last_epoch=True)
     else:
         runner.run()
 

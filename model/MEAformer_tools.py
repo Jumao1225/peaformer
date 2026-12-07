@@ -206,16 +206,16 @@ class MultiModalEncoder(nn.Module):
         # =========================
 
         # 3. 其他模态
+        graph_only_prop = getattr(self.args, "graph_only_prop", False)
         if self.args.w_img:
-            #img_emb = self.img_fc(img_features)
             # 1. 原始视觉特征 (Visual Projection)
             img_raw = self.img_fc(img_features)
-            
-            # 2. [新增] 结构注入 (Structure Injection)
-            # 将视觉特征放入图谱中传播，聚合邻居的视觉信息
-            img_struct = self.img_gcn(img_raw, adj)
-
-            img_emb = img_raw + 0.5 * img_struct
+            if graph_only_prop:
+                img_emb = img_raw
+            else:
+                # 2. [新增] 结构注入 (Structure Injection)
+                img_struct = self.img_gcn(img_raw, adj)
+                img_emb = img_raw + 0.5 * img_struct
         else:
             img_emb = None
         if self.args.w_rel:
@@ -223,14 +223,14 @@ class MultiModalEncoder(nn.Module):
         else:
             rel_emb = None
         if self.args.w_attr:
-            #att_emb = self.att_fc(att_features)
             # 1. 原始属性特征
             att_raw = self.att_fc(att_features)
-            
-            # 2. [新增] 结构注入
-            att_struct = self.att_gcn(att_raw, adj)
-            
-            att_emb = att_raw + 0.5 * att_struct
+            if graph_only_prop:
+                att_emb = att_raw
+            else:
+                # 2. [新增] 结构注入
+                att_struct = self.att_gcn(att_raw, adj)
+                att_emb = att_raw + 0.5 * att_struct
         else:
             att_emb = None
         if self.args.w_name and name_features is not None:

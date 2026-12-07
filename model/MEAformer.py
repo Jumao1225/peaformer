@@ -136,7 +136,7 @@ class MEAformer(nn.Module):
         emb_right = joint_emb[batch_idx[:, 1]]
         
         # 2. 计算 Loss
-        if not self.args.no_sinkhorn:
+        if not (self.args.no_sinkhorn or getattr(self.args, "no_sinkhorn_loss", False)):
             loss_sinkhorn = self.sinkhorn_loss_fn(emb_left, emb_right)
     
             #sinkhorn_weight = 1.0

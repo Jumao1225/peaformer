@@ -110,9 +110,16 @@ class cfg():
         parser.add_argument("--neg_cross_kg", type=int, default=0, help="whether to force the negative samples in the opposite KG")
 
         # === 消融实验控制参数 ===
-        parser.add_argument("--no_visual_aug", action="store_true", help="w/o Visual Augmentation")
-        parser.add_argument("--no_topo", action="store_true", help="w/o Topo Features")
-        parser.add_argument("--no_sinkhorn", action="store_true", help="w/o Sinkhorn Loss")
+        parser.add_argument("--no_visual_aug", action="store_true", help="w/o Visual Augmentation (VSEI)")
+        parser.add_argument("--no_topo", action="store_true", help="w/o Topo Features (TSE)")
+        parser.add_argument("--no_sinkhorn", action="store_true", help="w/o Sinkhorn Loss and Inference Normalization")
+        parser.add_argument("--no_sinkhorn_loss", action="store_true", help="w/o Batch-Level Sinkhorn Training Loss only")
+        parser.add_argument("--no_sinkhorn_infer", action="store_true", help="w/o Inference-Time Sinkhorn Normalization only")
+        # Fine-grained VSEI & propagation ablations (Table B)
+        parser.add_argument("--no_deg_gate", action="store_true", help="w/o Adaptive Degree Gate (augment all eligible nodes)")
+        parser.add_argument("--no_visual_sinkhorn", action="store_true", help="w/o Sinkhorn Confidence Norm in VSEI (raw cosine Top-K)")
+        parser.add_argument("--no_img_valid_filter", action="store_true", help="w/o Image-Validity Filtering in VSEI")
+        parser.add_argument("--graph_only_prop", action="store_true", help="Graph-only propagation (disable GNN propagation on img/att)")
 
         parser.add_argument('--sinkhorn_temp', type=float, default=0.05, help="Temperature for Sinkhorn process in data aug, loss, and test.")
 
