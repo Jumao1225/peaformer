@@ -118,6 +118,7 @@ class cfg():
         # Fine-grained VSEI & propagation ablations (Table B)
         parser.add_argument("--no_deg_gate", action="store_true", help="w/o Adaptive Degree Gate (augment all eligible nodes)")
         parser.add_argument("--no_visual_sinkhorn", action="store_true", help="w/o Sinkhorn Confidence Norm in VSEI (raw cosine Top-K)")
+        parser.add_argument("--visual_edge_budget", type=int, default=0, help="Optional cap on total induced directed edges (0 = default 100000)")
         parser.add_argument("--no_img_valid_filter", action="store_true", help="w/o Image-Validity Filtering in VSEI")
         parser.add_argument("--graph_only_prop", action="store_true", help="Graph-only propagation (disable GNN propagation on img/att)")
 

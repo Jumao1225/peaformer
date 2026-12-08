@@ -312,8 +312,10 @@ def load_eva_data(logger, args):
         inds = inds.cpu().numpy()
 
         new_triples = []
+        candidate_edges = []
         dummy_relation = 0
         added_count = 0
+        edge_budget = getattr(args, "visual_edge_budget", 0)
         
         for i in range(ENT_NUM):
             # 过滤没有真实图片的节点
@@ -325,8 +327,8 @@ def load_eva_data(logger, args):
                 continue
             
             for k in range(top_k):
-                neighbor_idx = inds[i][k]
-                prob = vals[i][k]
+                neighbor_idx = int(inds[i][k])
+                prob = float(vals[i][k])
 
                 # 再次检查：邻居也要有真实图片
                 if not no_img_valid_filter and neighbor_idx not in valid_img_ids:
@@ -334,16 +336,39 @@ def load_eva_data(logger, args):
                 
                 # 双重保险：概率/相似度要够大，且不能是自己
                 if prob > visual_thresh and neighbor_idx != i:
-                    new_triples.append((i, dummy_relation, neighbor_idx))
-                    new_triples.append((neighbor_idx, dummy_relation, i))
-                    added_count += 1
-        
-        # 5. 强制截断防 OOM (最后一道防线)
-        if len(new_triples) > 100000:
+                    if edge_budget > 0:
+                        candidate_edges.append((prob, i, neighbor_idx))
+                    else:
+                        new_triples.append((i, dummy_relation, neighbor_idx))
+                        new_triples.append((neighbor_idx, dummy_relation, i))
+                        added_count += 1
+
+        if edge_budget > 0:
+            # 按置信度/相似度降序截取，保证与 Sinkhorn 构边处于严格相同的边数预算
+            candidate_edges.sort(key=lambda x: x[0], reverse=True)
+            max_pairs = edge_budget // 2
+            selected = candidate_edges[:max_pairs]
+            for _, u, v in selected:
+                new_triples.append((u, dummy_relation, v))
+                new_triples.append((v, dummy_relation, u))
+            logger.info(f"Matched-budget edge cap active: selected {len(new_triples)} / {len(candidate_edges)*2} directed edges (budget={edge_budget})")
+        elif len(new_triples) > 100000:
+            # 5. 强制截断防 OOM (最后一道防线)
             import random
             random.shuffle(new_triples)
             new_triples = new_triples[:100000]
-            
+
+        # 统计诱导边的稀疏性与枢纽集中度 (Hubness)
+        if len(new_triples) > 0:
+            target_counts = Counter([t[2] for t in new_triples[::2]])
+            counts_arr = np.sort(np.array(list(target_counts.values())))[::-1]
+            top1_k = max(1, int(len(counts_arr) * 0.01))
+            top1_share = counts_arr[:top1_k].sum() / counts_arr.sum() * 100.0
+            logger.info(
+                f"[VSEI Stat] Directed edges: {len(new_triples)} | Unique targets: {len(counts_arr)} | "
+                f"Max target freq: {int(counts_arr[0])} | Top-1% hub share: {top1_share:.2f}%"
+            )
+
         logger.info(f"Sinkhorn Augmented edges: {len(new_triples)}")
         triples += new_triples
         
